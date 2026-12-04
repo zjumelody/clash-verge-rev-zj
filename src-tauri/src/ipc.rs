@@ -85,6 +85,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::enhance::zj::zj_rules_path, // ZJ 定制
             crate::enhance::zj::zj_read_settings, // ZJ 定制
             crate::enhance::zj::zj_write_settings, // ZJ 定制
+            crate::enhance::zj::zj_original_match_policy, // ZJ 定制
             cmd::get_next_update_time,
             cmd::create_local_backup,
             cmd::list_local_backup,

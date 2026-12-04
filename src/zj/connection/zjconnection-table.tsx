@@ -31,6 +31,7 @@ import {
   ConnectionColumnManager,
   type ConnectionColumnOption,
 } from './zjconnection-column-manager'
+import { partitionZjHiddenToBottom } from './zjconnection-filter'
 import { ZjConnectionHeaderCell } from './zjconnection-header-cell'
 import { ZjHostText } from './zjconnection-host-text'
 import { getZjMergeCount, zjMergeDescription } from './zjconnection-merge'
@@ -443,6 +444,7 @@ interface Props {
   statusOf: ZjStatusOf
   sequenceOf: (id: string) => number
   hiddenOf?: (row: IConnectionsItem) => boolean
+  pinHiddenBottom?: boolean
 }
 
 export const ConnectionTable = (props: Props) => {
@@ -455,6 +457,7 @@ export const ConnectionTable = (props: Props) => {
     statusOf,
     sequenceOf,
     hiddenOf,
+    pinHiddenBottom = false,
   } = props
   const onShowDetailRef = useRef(rawOnShowDetail)
   onShowDetailRef.current = rawOnShowDetail
@@ -694,18 +697,25 @@ export const ConnectionTable = (props: Props) => {
     if (!sorting) return connections
 
     const direction = sorting.desc ? -1 : 1
-    if (sorting.id === 'count') return [...connections].sort((a, b) => (getZjMergeCount(a) - getZjMergeCount(b)) * direction)
-    if (sorting.id === 'sequence') return [...connections].sort((a, b) => (sequenceOf(a.id) - sequenceOf(b.id)) * direction)
-    if (sorting.id === 'status') {
+    let result: IConnectionsItem[]
+    if (sorting.id === 'count') {
+      result = [...connections].sort((a, b) => (getZjMergeCount(a) - getZjMergeCount(b)) * direction)
+    } else if (sorting.id === 'sequence') {
+      result = [...connections].sort((a, b) => (sequenceOf(a.id) - sequenceOf(b.id)) * direction)
+    } else if (sorting.id === 'status') {
       const rank = (row: IConnectionsItem) => ZJ_STATUS_RANK[statusOf(row).status]
-      return [...connections].sort((left, right) => (rank(left) - rank(right)) * direction)
+      result = [...connections].sort((left, right) => (rank(left) - rank(right)) * direction)
+    } else {
+      result = [...connections].sort(
+        (left, right) =>
+          compareConnectionCellValue(sorting.id, left, right, getRowSnapshot) *
+          direction,
+      )
     }
-    return [...connections].sort(
-      (left, right) =>
-        compareConnectionCellValue(sorting.id, left, right, getRowSnapshot) *
-        direction,
-    )
-  }, [connections, sorting, getRowSnapshot, statusOf, sequenceOf])
+    return pinHiddenBottom && hiddenOf
+      ? partitionZjHiddenToBottom(result, hiddenOf)
+      : result
+  }, [connections, sorting, getRowSnapshot, statusOf, sequenceOf, pinHiddenBottom, hiddenOf])
 
   const tableWidth = useMemo(
     () => visibleColumns.reduce((total, column) => total + column.size, 0),

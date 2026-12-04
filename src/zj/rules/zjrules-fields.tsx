@@ -113,7 +113,9 @@ export const ZjRuleTypeSelect = ({
       sx={{ width: ZJ_RULE_TYPE_WIDTH, minWidth: 0, maxWidth: '100%', justifySelf: 'start' }}
       slotProps={{
         input: value === 'PROCESS-NAME' ? {
-          endAdornment: <InputAdornment position="end" sx={{ mr: 2, ml: 0 }}><Tooltip title="ZJ 扩展：普通名称按 PROCESS-NAME；完整路径转 PROCESS-PATH；以 / 结尾的 App 包及 * ? 通配转对应正则规则。并非把路径/通配直接交给原生 PROCESS-NAME。">
+          // MUI 9 已为 Select 的 endAdornment 绝对定位到下拉箭头左侧并预留 28px padding，
+          // 不再额外加 mr，否则会把问号向左推入右侧中文标签（“进程名”）区域造成重叠。
+          endAdornment: <InputAdornment position="end" sx={{ m: 0 }}><Tooltip title="ZJ 扩展：普通名称按 PROCESS-NAME；完整路径转 PROCESS-PATH；以 / 结尾的 App 包及 * ? 通配转对应正则规则。并非把路径/通配直接交给原生 PROCESS-NAME。">
             <HelpOutlineRounded tabIndex={0} titleAccess="ZJ 进程规则扩展说明" aria-label="ZJ 进程规则扩展说明" sx={{ fontSize: 15, cursor: 'help' }} />
           </Tooltip></InputAdornment>,
         } : undefined,

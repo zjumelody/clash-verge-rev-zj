@@ -637,6 +637,9 @@ export const readZjRulesText = async () => {
 
 export const zjRulesPath = () => invoke<string>('zj_rules_path')
 
+export const readZjOriginalMatchPolicy = () =>
+  invoke<string | null>('zj_original_match_policy')
+
 /** 保存原文（Rust 端会校验），然后重新生成配置让规则马上生效 */
 export const saveZjRulesText = async (content: string) => {
   await saveZjRulesDisplayText(content)
@@ -700,11 +703,29 @@ export const saveZjRulesDisplayText = async (content: string) => {
   await invoke('zj_save_rules', { content })
   zjRulesListeners.forEach((listener) => listener())
 }
+const HIDDEN_ENTRY_KEYS = ['value', 'type', 'group', 'custom', 'host', 'process'] as const
+const sameHiddenEntry = (a: ZjHiddenEntry, b: ZjHiddenEntry) =>
+  HIDDEN_ENTRY_KEYS.every((k) => a[k] === b[k]) &&
+  (a.node && b.node ? String(a.node) === String(b.node) : true)
+
 let displayWriteQueue: Promise<unknown> = Promise.resolve()
 export const addZjHiddenEntry = (entry: ZjHiddenEntry) => {
   const write = async () => {
     const state = parseZjRules(await readZjRulesText())
     state.model.hidden = [...(state.model.hidden ?? []), entry]
+    await saveZjRulesDisplayText(serializeZjRules(state))
+  }
+  const task = displayWriteQueue.then(write)
+  displayWriteQueue = task.catch(() => undefined)
+  return task
+}
+export const removeZjHiddenEntry = (entry: ZjHiddenEntry) => {
+  const write = async () => {
+    const state = parseZjRules(await readZjRulesText())
+    const list = state.model.hidden ?? []
+    const index = list.findIndex((item) => sameHiddenEntry(item, entry))
+    if (index === -1) return
+    state.model.hidden = list.filter((_, i) => i !== index)
     await saveZjRulesDisplayText(serializeZjRules(state))
   }
   const task = displayWriteQueue.then(write)

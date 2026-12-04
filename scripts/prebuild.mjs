@@ -581,16 +581,27 @@ async function resolveServiceBundle() {
     }
   })
 
-  const cargoManifest = await fsp.readFile(
-    path.join(cwd, 'src-tauri', 'Cargo.toml'),
+  let manifestDir = path.join(cwd, 'src-tauri')
+  let cargoManifest = await fsp.readFile(
+    path.join(manifestDir, 'Cargo.toml'),
     'utf8',
   )
-  const serviceDependency = cargoManifest
+  let serviceDependency = cargoManifest
     .split(/\r?\n/)
     .find((line) => line.trimStart().startsWith('clash_verge_service_ipc ='))
+  if (serviceDependency?.includes('workspace = true')) {
+    manifestDir = cwd
+    cargoManifest = await fsp.readFile(
+      path.join(manifestDir, 'Cargo.toml'),
+      'utf8',
+    )
+    serviceDependency = cargoManifest
+      .split(/\r?\n/)
+      .find((line) => line.trimStart().startsWith('clash_verge_service_ipc ='))
+  }
   const sourcePath = serviceDependency?.match(/\bpath\s*=\s*"([^"]+)"/)?.[1]
   if (sourcePath) {
-    const manifest = path.resolve(cwd, 'src-tauri', sourcePath, 'Cargo.toml')
+    const manifest = path.resolve(manifestDir, sourcePath, 'Cargo.toml')
     const targetDirectory = path.join(cwd, 'target', 'bundled-service')
     execFileSync(
       'cargo',

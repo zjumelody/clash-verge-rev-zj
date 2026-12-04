@@ -15,7 +15,7 @@ export const useZjHidden = () => {
         const text = await readZjRulesText()
         if (alive && current === version) setModel(parseZjRules(text).model)
       } catch (err) {
-        console.warn('[ZJ] 读取隐藏列表失败', err)
+        console.warn('[ZJ] 读取隐藏项失败', err)
         if (alive && current === version) setModel(EMPTY)
       }
     }

@@ -41,3 +41,17 @@ export const partitionZjConnections = (rows: IConnectionsItem[], statusOf: ZjSta
 // 只隐藏正常关闭（灰点）状态，不删除历史，不影响拒绝/出错；与 YAML hidden 的显示开关无关。
 export const filterZjNormallyClosed = (rows: IConnectionsItem[], hideClosed: boolean, statusOf: ZjStatusOf) =>
   hideClosed ? rows.filter((row) => statusOf(row).status !== 'closed') : rows
+
+// 稳定地把隐藏项移到列表最底部，各自内部保持原有顺序。
+export const partitionZjHiddenToBottom = (
+  rows: IConnectionsItem[],
+  hiddenOf: (row: IConnectionsItem) => boolean,
+) => {
+  const normal: IConnectionsItem[] = []
+  const hidden: IConnectionsItem[] = []
+  for (const row of rows) {
+    if (hiddenOf(row)) hidden.push(row)
+    else normal.push(row)
+  }
+  return hidden.length === 0 || normal.length === 0 ? rows : [...normal, ...hidden]
+}

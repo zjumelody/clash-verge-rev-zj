@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 
@@ -274,10 +275,14 @@ fn load_rules() -> ZjRulesFile {
     }
 }
 
+static ORIGINAL_MATCH_POLICY: Mutex<Option<String>> = Mutex::new(None);
+
 /// 生成最终配置时调用。
 pub fn apply(config: Mapping) -> Mapping {
     let config = apply_find_process_mode(config);
-    apply_zj_rules(config, &load_rules())
+    let config = apply_zj_rules(config, &load_rules());
+    *ORIGINAL_MATCH_POLICY.lock() = extract_match_policy(&config);
+    apply_match_policy(config, load_match_policy().as_deref())
 }
 
 /// Mihomo 默认 `find-process-mode: strict`，只有存在进程规则时才查进程，
@@ -325,6 +330,82 @@ fn apply_zj_rules(mut config: Mapping, file: &ZjRulesFile) -> Mapping {
         merged.extend(existing.iter().cloned());
     }
     config.insert(key, Value::Sequence(merged));
+    config
+}
+
+const MATCH_POLICY_SETTING: &str = "zjconnections.matchPolicy";
+
+fn parse_match_policy(text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let policy = value.get(MATCH_POLICY_SETTING)?.as_str()?.trim();
+    if policy.is_empty() || policy.contains(',') {
+        None
+    } else {
+        Some(policy.to_owned())
+    }
+}
+
+fn load_match_policy() -> Option<String> {
+    let path = settings_path().ok()?;
+    let text = read_settings_at(&path).ok()?;
+    parse_match_policy(&text)
+}
+
+fn is_match_rule(rule: &str) -> bool {
+    rule.trim()
+        .split_once(',')
+        .is_some_and(|(head, _)| head.trim().eq_ignore_ascii_case("MATCH"))
+}
+
+fn extract_match_policy(config: &Mapping) -> Option<String> {
+    config
+        .get("rules")
+        .and_then(Value::as_sequence)?
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|rule| {
+            let (head, rest) = rule.trim().split_once(',')?;
+            if !head.trim().eq_ignore_ascii_case("MATCH") {
+                return None;
+            }
+            let policy = rest.split(',').next()?.trim();
+            (!policy.is_empty()).then(|| policy.to_owned())
+        })
+}
+
+fn apply_match_policy(mut config: Mapping, match_policy: Option<&str>) -> Mapping {
+    let Some(policy) = match_policy
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(','))
+    else {
+        return config;
+    };
+    let policies = known_policies(&config);
+    if !policies.contains(policy) {
+        log::warn!(target: "app", "ZJ MATCH 策略「{policy}」不在当前配置中，已保持原 MATCH 规则");
+        return config;
+    }
+    let target = Value::from(format!("MATCH,{policy}"));
+    let key = Value::from("rules");
+    let mut rules = config
+        .get(&key)
+        .and_then(Value::as_sequence)
+        .cloned()
+        .unwrap_or_default();
+    let mut replaced = false;
+    for item in &mut rules {
+        if item.as_str().is_some_and(is_match_rule) {
+            *item = target.clone();
+            replaced = true;
+        }
+    }
+    if !replaced {
+        rules.push(target);
+    }
+    config.insert(key, Value::Sequence(rules));
     config
 }
 
@@ -594,12 +675,20 @@ pub async fn zj_write_settings(content: String) -> CmdResult<()> {
         .stringify_err()
 }
 
+/// 返回当前代理配置未经 ZJ 覆盖前的 MATCH 策略，供连接页下拉菜单显示。
+#[tauri::command]
+#[specta::specta]
+pub async fn zj_original_match_policy() -> CmdResult<Option<String>> {
+    Ok(ORIGINAL_MATCH_POLICY.lock().clone())
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used, reason = "tests assert by panicking")]
 mod tests {
     use super::{
-        Mapping, Value, ZjRulesFile, apply_find_process_mode, apply_zj_rules, migrate_legacy, parse_rules_file,
-        read_settings_at, to_mihomo_rule, validate_rules_file, write_settings_at,
+        Mapping, Value, ZjRulesFile, apply_find_process_mode, apply_match_policy, apply_zj_rules, extract_match_policy,
+        migrate_legacy, parse_match_policy, parse_rules_file, read_settings_at, to_mihomo_rule, validate_rules_file,
+        write_settings_at,
     };
 
     fn rules_of(config: &Mapping) -> Vec<String> {
@@ -841,5 +930,37 @@ rules:
         assert_eq!(read_settings_at(&path).unwrap(), text);
         assert!(!path.with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn match_policy_override_replaces_appends_and_guards_unknown() {
+        assert_eq!(parse_match_policy(""), None);
+        assert_eq!(parse_match_policy(r#"{"zjconnections.matchPolicy":""}"#), None);
+        assert_eq!(
+            parse_match_policy(r#"{"zjconnections.matchPolicy":"Proxy"}"#).as_deref(),
+            Some("Proxy")
+        );
+
+        // None / 空值保持原配置不动
+        let unchanged = apply_match_policy(base_config(), None);
+        assert_eq!(rules_of(&unchanged), vec!["MATCH,DIRECT"]);
+        assert_eq!(extract_match_policy(&unchanged).as_deref(), Some("DIRECT"));
+
+        // 覆盖已有的 MATCH 规则
+        let replaced = apply_match_policy(base_config(), Some("代理"));
+        assert_eq!(rules_of(&replaced), vec!["MATCH,代理"]);
+
+        // 原配置没有 MATCH 时追加到末尾
+        let mut no_match = base_config();
+        no_match.insert(
+            Value::from("rules"),
+            Value::Sequence(vec![Value::from("DOMAIN,example.com,DIRECT")]),
+        );
+        let appended = apply_match_policy(no_match, Some("REJECT"));
+        assert_eq!(rules_of(&appended), vec!["DOMAIN,example.com,DIRECT", "MATCH,REJECT"]);
+
+        // 不存在的策略保持原 MATCH 规则不动
+        let missing = apply_match_policy(base_config(), Some("NonExistent"));
+        assert_eq!(rules_of(&missing), vec!["MATCH,DIRECT"]);
     }
 }

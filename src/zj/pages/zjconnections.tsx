@@ -1,10 +1,10 @@
 import {
   DeleteForeverRounded,
-  AddRounded,
   RuleRounded,
   TableChartRounded,
   TableRowsRounded,
   ViewColumnRounded,
+  VisibilityOffRounded,
 } from '@mui/icons-material'
 import {
   Box,
@@ -18,10 +18,9 @@ import {
   Tooltip,
   Typography,
   Zoom,
-  Dialog, DialogTitle, DialogContent, DialogActions, TextField,
 } from '@mui/material'
 import { useLockFn } from 'ahooks'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   closeAllConnections,
@@ -38,6 +37,8 @@ import {
 import { useConnectionData } from '@/hooks/use-connection-data'
 import { useTrafficData } from '@/hooks/use-traffic-data'
 import { useVisibility } from '@/hooks/use-visibility'
+import { useProxiesData, useRulesData } from '@/providers/app-data-context'
+import { enhanceProfiles } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import parseTraffic from '@/utils/parse-traffic'
@@ -45,7 +46,7 @@ import {
   ConnectionDetail,
   ConnectionDetailRef,
 } from '@/zj/connection/zjconnection-detail'
-import { filterZjConnections, filterZjNormallyClosed, partitionZjConnections, ZJ_CONNECTION_TABS, type ZjConnectionsTab } from '@/zj/connection/zjconnection-filter'
+import { filterZjConnections, filterZjNormallyClosed, partitionZjConnections, partitionZjHiddenToBottom, ZJ_CONNECTION_TABS, type ZjConnectionsTab } from '@/zj/connection/zjconnection-filter'
 import { canDisconnectZjConnection, getZjMerge, getZjMergeCount, mergeZjConnections, ZJ_MERGE_DEFAULT, ZJ_MERGE_KEY, ZJ_MERGE_HELP, ZJ_MERGE_DISCONNECT_HELP } from '@/zj/connection/zjconnection-merge'
 import { ConnectionRowItem } from '@/zj/connection/zjconnection-row-item'
 import {
@@ -75,15 +76,19 @@ import {
   ZjAddRuleDialog,
   type ZjRuleTarget,
 } from '@/zj/rules/zj-add-rule-dialog'
+import { ZjMatchPolicyButton } from '@/zj/rules/zj-policy-select'
+import { collectPolicies } from '@/zj/rules/zj-rule-utils'
 import {
   connectionHidden,
   connectionHideValues,
+  type ZjHiddenEntry,
   type ZjHiddenKind,
 } from '@/zj/rules/zjhidden'
-import { addZjHiddenEntry } from '@/zj/rules/zjrules-doc'
+import { ZjHiddenDialog } from '@/zj/rules/zjhidden-dialog'
+import { addZjHiddenEntry, errorText, readZjOriginalMatchPolicy, removeZjHiddenEntry } from '@/zj/rules/zjrules-doc'
 import { ZjRulesEditor } from '@/zj/rules/zjrules-editor'
 import { ZjToast, type ZjToastState } from '@/zj/rules/zjrules-toast'
-import { useZjSetting } from '@/zj/settings/zj-settings'
+import { setZjSettingNow, useZjSetting } from '@/zj/settings/zj-settings'
 
 type OrderFunc = (list: IConnectionsItem[]) => IConnectionsItem[]
 
@@ -132,19 +137,26 @@ const isSidebarMode = (value: unknown): value is ZjSidebarMode => value === 'cli
 
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean'
 
+const isString = (value: unknown): value is string => typeof value === 'string'
+
+const ZJ_MATCH_POLICY_KEY = 'zjconnections.matchPolicy'
+
 const EMPTY_CONNECTIONS: IConnectionsItem[] = []
 const ZjConnectionsPage = () => {
   const { t } = useTranslation()
   const pageVisible = useVisibility()
+  const { proxyView } = useProxiesData()
+  const { rules = [] } = useRulesData()
+  const policies = useMemo(() => collectPolicies(proxyView), [proxyView])
   const { searchState, match, onSearch } = useZjPageSearch('zjconnections')
   const hiddenModel = useZjHidden()
   const [sidebarMode, setSidebarMode] = useZjSetting<ZjSidebarMode>('zjconnections.sidebar.mode', 'client', isSidebarMode)
   const [clientGroupByApp, setClientGroupByApp] = useZjSetting('zjconnections.sidebar.groupByApp', false, isBoolean)
   // 只记住视图方式；每次打开默认“所有”，防止上次选中的程序退出后看起来没有连接。
   const [sidebarSelection, setSidebarSelection] = useState<ZjConnectionFacet | null>(null)
-  const [showHidden, setShowHidden] = useState(false)
-  const [customOpen, setCustomOpen] = useState(false)
-  const [customText, setCustomText] = useState('')
+  const [showHidden, setShowHidden] = useZjSetting('zjconnections.showHidden', true, isBoolean)
+  const [pinHiddenBottom, setPinHiddenBottom] = useZjSetting('zjconnections.pinHiddenBottom', false, isBoolean)
+  const [hiddenDialogOpen, setHiddenDialogOpen] = useState(false)
   const [hiddenTarget, setHiddenTarget] = useState<{
     connection: IConnectionsItem
     kind: ZjHiddenKind | null
@@ -157,8 +169,31 @@ const ZjConnectionsPage = () => {
   const [networkFilter, setNetworkFilter] =
     useState<NetworkFilter>(savedNetworkFilter)
   const [hideClosed, setHideClosed] = useZjSetting('zjconnections.hideClosed', false, isBoolean)
+  const showClosed = !hideClosed
   const [mergeSame, setMergeSame] = useZjSetting(ZJ_MERGE_KEY, ZJ_MERGE_DEFAULT, isBoolean)
   const [onlyMatch, setOnlyMatch] = useZjSetting('zjconnections.onlyMatch', false, isBoolean)
+  const [matchPolicy] = useZjSetting(ZJ_MATCH_POLICY_KEY, '', isString)
+  const [applyingMatch, setApplyingMatch] = useState(false)
+  const [originalMatchPolicy, setOriginalMatchPolicy] = useState('')
+  const runtimeMatchPolicy = useMemo(() => {
+    const found = rules.find(
+      (r) => typeof r.type === 'string' && r.type.trim().toUpperCase() === 'MATCH',
+    )
+    return found?.proxy?.trim() || ''
+  }, [rules])
+  useEffect(() => {
+    let alive = true
+    readZjOriginalMatchPolicy()
+      .then((value) => {
+        if (alive) setOriginalMatchPolicy(value?.trim() || '')
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [rules, proxyView, matchPolicy])
+  const effectiveOriginalMatch =
+    originalMatchPolicy || (!matchPolicy ? runtimeMatchPolicy : '')
   // ZJ 定制：多了「全部」，每次打开默认选「全部」（不保存上次的选择）
   const [connectionsType, setConnectionsType] = useState<ConnectionsType>('all')
 
@@ -224,13 +259,48 @@ const ZjConnectionsPage = () => {
     try {
       await addZjHiddenEntry(entry)
       setToast({ id: Date.now(), type: 'success', text: '隐藏项已保存，仅影响 ZJ连接显示' })
-      setCustomOpen(false)
-      setCustomText('')
       setHiddenTarget(null)
+      return true
+    } catch (err) {
+      setToast({ id: Date.now(), type: 'error', text: err instanceof Error ? err.message : String(err) })
+      return false
+    } finally { setSavingHidden(false) }
+  }
+  const deleteHidden = async (entry: ZjHiddenEntry) => {
+    setSavingHidden(true)
+    try {
+      await removeZjHiddenEntry(entry)
+      setToast({ id: Date.now(), type: 'success', text: '已移除隐藏项，仅影响 ZJ连接显示' })
     } catch (err) {
       setToast({ id: Date.now(), type: 'error', text: err instanceof Error ? err.message : String(err) })
     } finally { setSavingHidden(false) }
   }
+  const applyMatchPolicy = useLockFn(async (next: string) => {
+    setApplyingMatch(true)
+    const prev = matchPolicy
+    try {
+      await setZjSettingNow(ZJ_MATCH_POLICY_KEY, next)
+      await enhanceProfiles()
+      const orig = await readZjOriginalMatchPolicy().catch(() => null)
+      if (orig !== null) setOriginalMatchPolicy(orig.trim())
+      setToast({
+        id: Date.now(),
+        type: 'success',
+        text: next
+          ? `MATCH 规则已切换为：${next}`
+          : 'MATCH 规则已恢复为当前配置默认值',
+      })
+    } catch (err) {
+      try {
+        await setZjSettingNow(ZJ_MATCH_POLICY_KEY, prev)
+      } catch {
+        // 回滚失败不再覆盖原始错误
+      }
+      setToast({ id: Date.now(), type: 'error', text: errorText(err) })
+    } finally {
+      setApplyingMatch(false)
+    }
+  })
 
   const isConnectionHidden = useCallback(
     (c: IConnectionsItem) =>
@@ -289,10 +359,14 @@ const ZjConnectionsPage = () => {
     ),
     [baseCategories, sidebarMode, effectiveSidebarSelection, facetResolver, statusOf],
   )
-  const filterConn = useMemo(
-    () => orderFunctionMap[curOrderOpt]([...mergeZjConnections(filteredCategories[connectionsType], mergeSame, statusOf, sequenceOf)]),
-    [filteredCategories, connectionsType, curOrderOpt, mergeSame, statusOf, sequenceOf],
-  )
+  const filterConn = useMemo(() => {
+    const ordered = orderFunctionMap[curOrderOpt]([
+      ...mergeZjConnections(filteredCategories[connectionsType], mergeSame, statusOf, sequenceOf),
+    ])
+    return showHidden && pinHiddenBottom
+      ? partitionZjHiddenToBottom(ordered, isRowHidden)
+      : ordered
+  }, [filteredCategories, connectionsType, curOrderOpt, mergeSame, statusOf, sequenceOf, showHidden, pinHiddenBottom, isRowHidden])
 
   const displayRows = useConnectionRowViews(
     isTableLayout ? EMPTY_CONNECTIONS : filterConn,
@@ -405,24 +479,46 @@ const ZjConnectionsPage = () => {
           </Button>
           <Button
             size="small"
+            variant="contained"
+            color="primary"
+            startIcon={<VisibilityOffRounded />}
+            onClick={() => setHiddenDialogOpen(true)}
+            sx={{ whiteSpace: 'nowrap', mr: 2 }}
+          >
+            隐藏项
+          </Button>
+          <Tooltip title={ZJ_MERGE_HELP}>
+            <Button size="small" variant={mergeSame ? 'contained' : 'outlined'} aria-pressed={mergeSame}
+              onClick={() => { detailRef.current?.close(); closeContextMenu(); setMergeSame((prev) => !prev) }} sx={{ whiteSpace: 'nowrap' }}>合并相同项</Button>
+          </Tooltip>
+          <Tooltip title="取消选中时仅隐藏正常关闭（灰点）的记录；进行中、被拒绝和出错不受影响。不删除历史。">
+            <Button size="small" variant={showClosed ? 'contained' : 'outlined'} aria-pressed={showClosed}
+              onClick={() => setHideClosed((prev) => !prev)} sx={{ whiteSpace: 'nowrap', mr: 2 }}>显示已关闭</Button>
+          </Tooltip>
+          <Button size="small" variant={showHidden ? 'contained' : 'outlined'} aria-pressed={showHidden}
+            onClick={() => setShowHidden((prev) => !prev)} sx={{ whiteSpace: 'nowrap' }}>显示隐藏项</Button>
+          <Tooltip title={showHidden ? '选中后把隐藏项统一排列到列表最底部（不影响列排序）' : '需先开启「显示隐藏项」才生效'}>
+            <span>
+              <Button size="small" variant={pinHiddenBottom ? 'contained' : 'outlined'} aria-pressed={pinHiddenBottom}
+                disabled={!showHidden} onClick={() => setPinHiddenBottom((prev) => !prev)} sx={{ whiteSpace: 'nowrap', mr: 2 }}>隐藏项置底</Button>
+            </span>
+          </Tooltip>
+          <Button
+            size="small"
             variant={onlyMatch ? 'contained' : 'outlined'}
             aria-pressed={onlyMatch}
             onClick={() => setOnlyMatch((prev) => !prev)}
             sx={{ whiteSpace: 'nowrap' }}
           >
-            只显示 Match
+            只显示MATCH
           </Button>
-          <Tooltip title="仅隐藏正常关闭（灰点）的记录；进行中、被拒绝和出错不受影响。不删除历史。">
-            <Button size="small" variant={hideClosed ? 'contained' : 'outlined'} aria-pressed={hideClosed}
-              onClick={() => setHideClosed((prev) => !prev)} sx={{ whiteSpace: 'nowrap' }}>隐藏已关闭</Button>
-          </Tooltip>
-          <Button size="small" variant={showHidden ? 'contained' : 'outlined'} aria-pressed={showHidden}
-            onClick={() => setShowHidden((prev) => !prev)} sx={{ whiteSpace: 'nowrap' }}>显示隐藏项</Button>
-          <Button size="small" variant="outlined" color="inherit" startIcon={<AddRounded />} onClick={() => setCustomOpen(true)} sx={{ whiteSpace: 'nowrap' }}>添加自定义隐藏</Button>
-          <Tooltip title={ZJ_MERGE_HELP}>
-            <Button size="small" variant={mergeSame ? 'contained' : 'outlined'} aria-pressed={mergeSame}
-              onClick={() => { detailRef.current?.close(); closeContextMenu(); setMergeSame((prev) => !prev) }} sx={{ whiteSpace: 'nowrap' }}>合并相同连接</Button>
-          </Tooltip>
+          <ZjMatchPolicyButton
+            value={matchPolicy}
+            originalPolicy={effectiveOriginalMatch}
+            options={policies}
+            disabled={applyingMatch}
+            onSelect={(next) => void applyMatchPolicy(next)}
+          />
         </Box>
       }
       contentStyle={{
@@ -596,6 +692,7 @@ const ZjConnectionsPage = () => {
           statusOf={statusOf}
           sequenceOf={sequenceOf}
           hiddenOf={isRowHidden}
+          pinHiddenBottom={showHidden && pinHiddenBottom}
         />
       ) : !hasTableData ? (
         <BaseEmpty />
@@ -733,21 +830,22 @@ const ZjConnectionsPage = () => {
             bottom: isTableLayout ? 70 : 16,
           }}
           color="primary"
-          title={connectionsType === 'all' ? '清空全部非活跃历史；不受侧栏、搜索、Match、隐藏项和隐藏已关闭筛选影响；保留进行中连接' : `仅清空「${ZJ_CONNECTION_TABS.find((t) => t.id === connectionsType)?.label}」类别历史，不受侧栏、搜索、Match、隐藏项和隐藏已关闭筛选影响`}
+          title={connectionsType === 'all' ? '清空全部非活跃历史；不受侧栏、搜索、Match、隐藏项和显示已关闭筛选影响；保留进行中连接' : `仅清空「${ZJ_CONNECTION_TABS.find((t) => t.id === connectionsType)?.label}」类别历史，不受侧栏、搜索、Match、隐藏项和显示已关闭筛选影响`}
           onClick={clearCurrentCategory}
         >
           <DeleteForeverRounded sx={{ mr: 1 }} fontSize="small" />
           {t('shared.actions.clear')}
         </Fab>
       </Zoom>
-      <Dialog open={customOpen} onClose={() => !savingHidden && setCustomOpen(false)} fullWidth maxWidth="sm">
-        <DialogTitle>添加自定义隐藏</DialogTitle>
-        <DialogContent><TextField autoFocus fullWidth label="包含的文本（忽略大小写，非正则）" value={customText}
-          onChange={(e) => setCustomText(e.target.value)} sx={{ mt: 1 }} helperText="匹配主机、IP、端口、来源、进程/路径、规则/值、链路、状态和界面编号；不停止采集。" /></DialogContent>
-        <DialogActions><Button disabled={savingHidden} onClick={() => setCustomOpen(false)}>取消</Button>
-          <Button disabled={savingHidden || !customText.trim()} onClick={() => void saveHidden({ id: `custom-${Date.now()}`, custom: customText.trim() })}>确定</Button>
-        </DialogActions>
-      </Dialog>
+      <ZjHiddenDialog
+        open={hiddenDialogOpen}
+        entries={hiddenModel?.hidden ?? []}
+        immediate
+        busy={savingHidden}
+        onClose={() => { if (!savingHidden) setHiddenDialogOpen(false) }}
+        onDelete={deleteHidden}
+        onAddCustom={(text) => saveHidden({ id: `custom-${Date.now()}`, custom: text })}
+      />
       <ZjToast toast={toast} onClose={() => setToast(null)} />
     </BasePage>
   )

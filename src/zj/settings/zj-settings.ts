@@ -143,6 +143,17 @@ export const setZjSetting = <T>(key: string, value: T) => {
   void initZjSettings().then(scheduleWrite)
 }
 
+/** 立刻落盘（不走防抖），用于写入后马上触发 Rust 端读取配置生效的场景 */
+export const setZjSettingNow = async <T>(key: string, value: T) => {
+  await initZjSettings()
+  const current = cache ?? {}
+  if (!Object.is(current[key], value)) {
+    cache = { ...current, [key]: value }
+    notify()
+  }
+  await writeNow()
+}
+
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
   void initZjSettings()

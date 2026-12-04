@@ -943,7 +943,7 @@ const ZjRulesEditorBody = ({ onClose }: { onClose: () => void }) => {
         >
           文件：{path || 'profiles/zj-rules.yaml'}（可写 # 注释，保存时保留）
         </Typography>
-        <Button onClick={() => setHiddenListOpen(true)}>隐藏列表（{model.hidden?.length ?? 0}）</Button>
+        <Button onClick={() => setHiddenListOpen(true)}>隐藏项（{model.hidden?.length ?? 0}）</Button>
         <Button onClick={requestClose} variant="outlined">
           取消
         </Button>
@@ -1017,8 +1017,13 @@ const ZjRulesEditorBody = ({ onClose }: { onClose: () => void }) => {
           onClose()
         }}
       />
-      <ZjHiddenDialog open={hiddenListOpen} entries={model.hidden ?? []} onClose={() => setHiddenListOpen(false)}
-        onDelete={(id) => change((m) => ({ ...m, hidden: (m.hidden ?? []).filter((h) => h.id !== id) }))} />
+      <ZjHiddenDialog
+        open={hiddenListOpen}
+        entries={model.hidden ?? []}
+        onClose={() => setHiddenListOpen(false)}
+        onDelete={(entry) => change((m) => ({ ...m, hidden: (m.hidden ?? []).filter((h) => h.id !== entry.id) }))}
+        onAddCustom={(text) => change((m) => ({ ...m, hidden: [...(m.hidden ?? []), { id: `custom-${Date.now()}`, custom: text }] }))}
+      />
       <ZjToast toast={toast} onClose={() => setToast(null)} />
     </Dialog>
   )
