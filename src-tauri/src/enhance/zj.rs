@@ -7,8 +7,11 @@
 //!    - `AND` / `OR` / `NOT` 逻辑组合规则：值写为 `((条件1),(条件2))`，支持嵌套及子条件里的 Surge 进程写法和 `no-resolve`；
 //!    - 其它类型直接写成 `TYPE,value,policy[,no-resolve]`。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+#[path = "zj_icon.rs"]
+mod zj_icon;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -93,7 +96,11 @@ pub struct ZjRule {
     pub value: String,
     #[serde(deserialize_with = "scalar_string")]
     pub policy: String,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "opt_scalar_string")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "opt_scalar_string"
+    )]
     pub comment: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -147,7 +154,11 @@ pub struct ZjRuleGroup {
     #[serde(default, deserialize_with = "scalar_string")]
     pub name: String,
     /// 分组备注
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "opt_scalar_string")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "opt_scalar_string"
+    )]
     pub comment: Option<String>,
     #[serde(default)]
     pub rules: Vec<ZjRule>,
@@ -555,8 +566,7 @@ fn translate_logic_expr_depth(logic_type: &str, raw: &str, depth: usize) -> Resu
             return Err(format!("子条件 {sub_type} 的值不能为空"));
         }
         if sub_type == PROCESS_NAME {
-            let matcher = translate_process_matcher(sub_val)
-                .ok_or_else(|| format!("子条件进程写法有误：{sub_val}"))?;
+            let matcher = translate_process_matcher(sub_val).ok_or_else(|| format!("子条件进程写法有误：{sub_val}"))?;
             out.push(format!("({matcher})"));
         } else {
             let suffix = if sub_no_resolve { ",no-resolve" } else { "" };
@@ -598,8 +608,12 @@ pub async fn zj_read_rules() -> CmdResult<String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn zj_save_rules(content: String) -> CmdResult<()> {
-    let parsed = parse_rules_file(&content).map_err(|err| anyhow::anyhow!("YAML 格式有误：{err}")).stringify_err()?;
-    validate_rules_file(&parsed).map_err(anyhow::Error::msg).stringify_err()?;
+    let parsed = parse_rules_file(&content)
+        .map_err(|err| anyhow::anyhow!("YAML 格式有误：{err}"))
+        .stringify_err()?;
+    validate_rules_file(&parsed)
+        .map_err(anyhow::Error::msg)
+        .stringify_err()?;
     let path = prepared_rules_path().stringify_err()?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await.stringify_err()?;
@@ -682,8 +696,20 @@ pub async fn zj_original_match_policy() -> CmdResult<Option<String>> {
     Ok(ORIGINAL_MATCH_POLICY.lock().clone())
 }
 
+/// 批量获取 ZJ连接侧栏「按客户端」的进程/应用图标（`data:image/png;base64,...`）。
+#[tauri::command]
+#[specta::specta]
+pub async fn zj_process_icons(keys: Vec<String>) -> CmdResult<HashMap<String, Option<String>>> {
+    zj_icon::resolve_process_icons(keys).await
+}
+
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used, reason = "tests assert by panicking")]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "tests assert by panicking"
+)]
 mod tests {
     use super::{
         Mapping, Value, ZjRulesFile, apply_find_process_mode, apply_match_policy, apply_zj_rules, extract_match_policy,
@@ -727,7 +753,10 @@ mod tests {
 
     #[test]
     fn translates_surge_style_values() {
-        assert_eq!(to_mihomo_rule("Telegram", "Proxy").as_deref(), Some("PROCESS-NAME,Telegram,Proxy"));
+        assert_eq!(
+            to_mihomo_rule("Telegram", "Proxy").as_deref(),
+            Some("PROCESS-NAME,Telegram,Proxy")
+        );
         assert_eq!(
             to_mihomo_rule("Google*", "Proxy").as_deref(),
             Some("PROCESS-NAME-REGEX,^Google.*$,Proxy")
@@ -753,14 +782,23 @@ mod tests {
         let file = parse_rules_file("# 旧文件\nrules:\n  - value: Telegram\n    policy: REJECT\n").expect("parse");
         assert!(file.groups.is_empty());
         assert_eq!(file.rules.len(), 1);
-        assert_eq!(file.rules[0].to_mihomo().as_deref(), Some("PROCESS-NAME,Telegram,REJECT"));
+        assert_eq!(
+            file.rules[0].to_mihomo().as_deref(),
+            Some("PROCESS-NAME,Telegram,REJECT")
+        );
         assert!(file.rules[0].enabled);
     }
 
     #[test]
     fn empty_or_comment_only_file_is_empty() {
         assert!(parse_rules_file("").expect("empty").all_rules().next().is_none());
-        assert!(parse_rules_file("# 只有注释\n\n").expect("comments").all_rules().next().is_none());
+        assert!(
+            parse_rules_file("# 只有注释\n\n")
+                .expect("comments")
+                .all_rules()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
@@ -818,8 +856,9 @@ rules:
 
     #[test]
     fn no_resolve_only_for_ip_like_types() {
-        let file = parse_rules_file("rules:\n  - type: DOMAIN\n    value: a.com\n    policy: DIRECT\n    no-resolve: true\n")
-            .expect("parse");
+        let file =
+            parse_rules_file("rules:\n  - type: DOMAIN\n    value: a.com\n    policy: DIRECT\n    no-resolve: true\n")
+                .expect("parse");
         assert_eq!(file.rules[0].to_mihomo().as_deref(), Some("DOMAIN,a.com,DIRECT"));
     }
 
@@ -891,7 +930,10 @@ rules:
         assert_eq!(file.groups[1].comment.as_deref(), Some("新的"));
         assert!(validate_rules_file(&file).is_ok());
         let result = apply_zj_rules(base_config(), &file);
-        assert_eq!(rules_of(&result), vec!["DOMAIN,old.com,DIRECT", "DOMAIN,new.com,DIRECT", "MATCH,DIRECT"]);
+        assert_eq!(
+            rules_of(&result),
+            vec!["DOMAIN,old.com,DIRECT", "DOMAIN,new.com,DIRECT", "MATCH,DIRECT"]
+        );
     }
 
     #[test]
@@ -919,7 +961,11 @@ rules:
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("profiles").join("zj-settings.json");
         assert_eq!(read_settings_at(&path).unwrap(), "");
-        write_settings_at(&path, r#"{"zjconnection.table.widths":{"host":200},"zjrules.lastGroup":"Apple"}"#).unwrap();
+        write_settings_at(
+            &path,
+            r#"{"zjconnection.table.widths":{"host":200},"zjrules.lastGroup":"Apple"}"#,
+        )
+        .unwrap();
         let text = read_settings_at(&path).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["zjconnection.table.widths"]["host"], 200);
